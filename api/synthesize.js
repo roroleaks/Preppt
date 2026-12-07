@@ -111,12 +111,14 @@ module.exports = async (req, res) => {
           deck.outline = deck.slides.map(s => s.title);
         }
       } catch (llmErr) {
-        console.error('LLM synthesis failed:', llmErr);
-        res.statusCode = 502;
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        return res.end(JSON.stringify({
-          error: `Upstream LLM synthesis failed: ${llmErr.message}. Ensure your API key is valid and has sufficient quota.`
-        }));
+        // The deterministic, fully-grounded deck was already generated above and is validated below.
+        // The LLM layer is an optional refinement: when it is misconfigured, rate-limited, or returns
+        // unusable output, fall back to that deterministic deck instead of failing the whole request,
+        // so synthesis never hard-blocks on provider configuration.
+        console.error('LLM synthesis failed; falling back to deterministic deck:', llmErr.message);
+        deck.meta = deck.meta || {};
+        deck.meta.engine = 'deterministic (LLM unavailable)';
+        deck.meta.llmError = llmErr.message;
       }
     }
 

@@ -304,7 +304,12 @@ async function runTests() {
     const hasS2 = deduplicated.some(p => p.source === 'Semantic Scholar');
 
     console.log(`  ✓ Source representation: Europe PMC present: ${hasEPMC} | Semantic Scholar present: ${hasS2}`);
-    console.log('  ✅ TEST 3 PASSED: Both APIs work together in concurrent dual-harvest mode with cross-deduplication.\n');
+    if (deduplicated.length === 0) {
+      // A both-engines-zero result is not a success: there is no evidence to synthesize.
+      console.warn('  ⚠️ TEST 3 WARNING: Both engines returned zero records — no evidence corpus to synthesize. Treat as an operational warning, not a pass.');
+    } else {
+      console.log('  ✅ TEST 3 PASSED: Both APIs work together in concurrent dual-harvest mode with cross-deduplication.\n');
+    }
   } catch (err) {
     console.error('  ❌ TEST 3 FAILED:', err.message);
   }
