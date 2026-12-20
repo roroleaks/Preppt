@@ -231,7 +231,7 @@ async function runStepByStepValidation() {
     topic
   });
 
-  assert.strictEqual(auditResult.isValid, true, 'Pre-export audit must pass without blocking failures');
+  assert.strictEqual(auditResult.isValid, true, 'Pre-export audit must pass without blocking failures: ' + JSON.stringify(auditResult.checks.filter(c => c.status === 'fail')));
   const EXPECTED_CHECK_IDS = [
     'source_coverage',
     'source_support',
@@ -253,7 +253,11 @@ async function runStepByStepValidation() {
     'generic_conclusion',
     'quantitative_finding_omitted',
     'low_assurance_source_used',
-    'conclusion_grounding'
+    'conclusion_grounding',
+    'finding_content',
+    'unexplained_acronyms',
+    'text_defects',
+    'audience_fit'
   ];
   const actualCheckIds = auditResult.checks.map(c => c.id);
   EXPECTED_CHECK_IDS.forEach(id => {

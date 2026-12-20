@@ -121,6 +121,8 @@ window.activeProjectRun = state.projectRun;
 // ==========================================
 // UTILITY FUNCTIONS
 // ==========================================
+const PER = window.PrepptEvidenceRules;
+
 function cleanHtmlText(text) {
   if (!text) return '';
   return text
@@ -155,6 +157,30 @@ function showToast(msg, duration = 3500) {
   }, duration);
 }
 
+/** Shows (or clears) an inline, screen-reader-announced error under a field (audit D-27 / D-28). */
+function setFieldError(inputId, message) {
+  const input = document.getElementById(inputId);
+  const err = document.getElementById(`${inputId}-error`);
+  if (input) {
+    if (message) input.setAttribute('aria-invalid', 'true');
+    else input.removeAttribute('aria-invalid');
+    const describedBy = new Set((input.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean));
+    if (err) describedBy.add(err.id);
+    input.setAttribute('aria-describedby', [...describedBy].join(' '));
+  }
+  if (err) {
+    err.textContent = message || '';
+    err.hidden = !message;
+  }
+}
+
+function failField(inputId, message) {
+  setFieldError(inputId, message);
+  showToast(`Validation Error: ${message}`);
+  const el = document.getElementById(inputId);
+  if (el) el.focus();
+}
+
 function setStepNav(stepNum) {
   state.currentStep = stepNum;
   const steps = [
@@ -170,8 +196,12 @@ function setStepNav(stepNum) {
     if (!el) return;
     el.classList.remove('active', 'done', 'completed');
     const tag = el.querySelector('.pipeline-step-tag');
+    el.removeAttribute('aria-current');
     if (s.n === stepNum) {
       el.classList.add('active');
+      el.setAttribute('aria-current', 'step');
+      const bar = document.getElementById('pipeline');
+      if (bar && bar.scrollWidth > bar.clientWidth) bar.scrollLeft = Math.max(0, el.offsetLeft - 8);
       if (tag) {
         tag.className = 'pipeline-step-tag active';
         tag.textContent = `${s.label} • Active`;
@@ -212,30 +242,22 @@ async function handleStep1Submit(e) {
   const allowedVisualStyles = ['Photographic', 'Illustrative', 'Scientific pictorial', 'Cinematic 3D'];
   const currentYear = new Date().getFullYear();
 
-  if (!topic) {
-    showToast('Validation Error: Topic is required.');
-    document.getElementById('topic-input').focus();
-    return;
+  ['topic-input', 'short-title-input', 'target-papers-input', 'start-year-input', 'slide-count-input'].forEach(id => setFieldError(id, ''));
+  const rawTarget = document.getElementById('target-papers-input').value.trim();
+  const rawYear = document.getElementById('start-year-input').value.trim();
+  const rawSlides = document.getElementById('slide-count-input').value.trim();
+
+  if (!topic) return failField('topic-input', 'Topic is required.');
+  if (topic.length > 300) return failField('topic-input', 'Topic must not exceed 300 characters.');
+  if (!shortTitle) return failField('short-title-input', 'Short presentation title is required.');
+  if (!/^\d+$/.test(rawTarget) || isNaN(targetPapers) || targetPapers < 3 || targetPapers > 50) {
+    return failField('target-papers-input', 'Target number of papers must be a whole number from 3 to 50.');
   }
-  if (topic.length > 300) {
-    showToast('Validation Error: Topic must not exceed 300 characters.');
-    document.getElementById('topic-input').focus();
-    return;
+  if (!/^\d{4}$/.test(rawYear) || isNaN(startYear) || startYear < 1900 || startYear > currentYear) {
+    return failField('start-year-input', `Publication start year must be a year from 1900 to ${currentYear}.`);
   }
-  if (!shortTitle) {
-    showToast('Validation Error: Short presentation title is required.');
-    document.getElementById('short-title-input').focus();
-    return;
-  }
-  if (!targetPapers || targetPapers < 3 || targetPapers > 50 || isNaN(targetPapers)) {
-    showToast('Validation Error: Target number of final papers must be between 3 and 50.');
-    document.getElementById('target-papers-input').focus();
-    return;
-  }
-  if (!startYear || startYear < 1900 || startYear > currentYear || isNaN(startYear)) {
-    showToast(`Validation Error: Publication start year must be between 1900 and ${currentYear}.`);
-    document.getElementById('start-year-input').focus();
-    return;
+  if (!/^\d+$/.test(rawSlides) || isNaN(slideCount) || slideCount < 8 || slideCount > 30) {
+    return failField('slide-count-input', 'Number of slides must be a whole number from 8 to 30.');
   }
   if (!allowedAudiences.includes(audience)) {
     showToast('Validation Error: Please select an approved audience category.');
@@ -291,13 +313,14 @@ async function handleStep1Submit(e) {
     document.getElementById('step-1-section').style.display = 'none';
     document.getElementById('step-2-section').style.display = 'block';
     setStepNav(2);
+    saveSession();
     document.getElementById('step-2-section').scrollIntoView({ behavior: 'smooth' });
   } catch (err) {
     console.error('Keyword proposal error:', err);
     showToast(`Keyword proposal error: ${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.innerHTML = '<span>Propose Keywords & Next</span><span class="btn-icon">→</span>';
+    btn.innerHTML = '<span>Propose Search Keywords</span><span class="btn-arrow">→</span>';
   }
 }
 
@@ -358,6 +381,7 @@ async function handleApproveKeywords() {
     document.getElementById('step-2-section').style.display = 'none';
     document.getElementById('step-3-section').style.display = 'block';
     setStepNav(3);
+    saveSession();
     document.getElementById('step-3-section').scrollIntoView({ behavior: 'smooth' });
     showToast('Keywords approved. Please review your dual-engine search strategy.');
   } catch (err) {
@@ -465,7 +489,7 @@ async function executeLiteratureRetrieval() {
       const fbList = [];
       if (hasAlex) fbList.push('OpenAlex');
       if (hasCross) fbList.push('Crossref');
-      unavailableSourceWarning = `Notice: Semantic Scholar was unavailable (rate-limited). Preppt seamlessly retrieved ${s2Result.data.length} candidate studies via ${fbList.join(' & ')} fallback.`;
+      unavailableSourceWarning = `Semantic Scholar was unavailable (rate-limited). Preppt retrieved ${s2Result.data.length} candidate studies via ${fbList.join(' & ')} fallback.`;
     } else if (!epmcResult.success && s2Result.success) {
       unavailableSourceWarning = `Europe PMC was temporarily unavailable after automatic retries (${epmcResult.error?.message || 'Connection timeout'}). The system successfully continued using partial results retrieved from Semantic Scholar.`;
     } else if (epmcResult.success && !s2Result.success) {
@@ -619,6 +643,7 @@ async function executeLiteratureRetrieval() {
       if (step4Box) step4Box.style.display = 'none';
       renderStep6ReviewScreen();
       setStepNav(6);
+      saveSession();
       document.getElementById('step-6-section').scrollIntoView({ behavior: 'smooth' });
     }, 400);
 
@@ -637,27 +662,43 @@ async function fetchEuropePMC(query, pageSize) {
     query: query,
     resultType: 'core',
     pageSize: String(pageSize),
-    format: 'json',
-    sort: 'CITED desc'
+    format: 'json'
+    // Audit D-05: default Europe PMC relevance order (sorting by citations pulled in famous but off-topic papers)
   });
 
   const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?${params.toString()}`;
+
+  // Evidence-priority arm (RCTs / SRs / meta-analyses on the same concepts, most-cited first)
+  const evidenceQuery = state.approvedStrategy?.pmc?.query === query ? state.approvedStrategy?.pmc?.evidenceQuery : '';
+  const evidencePromise = evidenceQuery
+    ? fetch(`https://www.ebi.ac.uk/europepmc/webservices/rest/search?${new URLSearchParams({
+        query: evidenceQuery, resultType: 'core', pageSize: String(Math.min(25, pageSize)), format: 'json', sort: 'CITED desc'
+      }).toString()}`).then(r => (r.ok ? r.json() : null)).catch(() => null)
+    : Promise.resolve(null);
+
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Europe PMC HTTP ${res.status}`);
   const json = await res.json();
   let results = json.resultList?.result || [];
+  const evidenceJson = await evidencePromise;
+  const evidenceResults = evidenceJson?.resultList?.result || [];
+  if (evidenceResults.length > 0) {
+    const seen = new Set(evidenceResults.map(r => r.id));
+    results = [...evidenceResults, ...results.filter(r => !seen.has(r.id))];
+  }
 
   // Robust Fallback Query Relaxation if query was too narrow and returned 0 hits
   if (results.length === 0 && state.topic) {
-    const fallbackWords = cleanQueryKeywords(state.topic).split(/\s+/).slice(0, 3).join(' ');
-    const fallbackQuery = `(${fallbackWords}) AND (PUB_YEAR:[${state.startYear || 2020} TO ${currentYear}])`;
+    // Relaxed query from the approved strategy (first two concept groups), never a bag of topic words
+    const fallbackQuery = state.approvedStrategy?.pmc?.fallbackQuery
+      || `(TITLE_ABS:"${cleanQueryKeywords(state.topic).replace(/"/g, '')}") AND (PUB_YEAR:[${state.startYear || 2020} TO ${currentYear}])`;
+    if (fallbackQuery === query) return [];
     try {
       const fbParams = new URLSearchParams({
         query: fallbackQuery,
         resultType: 'core',
         pageSize: String(pageSize),
-        format: 'json',
-        sort: 'CITED desc'
+        format: 'json'
       });
       const fbRes = await fetch(`https://www.ebi.ac.uk/europepmc/webservices/rest/search?${fbParams.toString()}`);
       if (fbRes.ok) {
@@ -675,12 +716,12 @@ async function fetchEuropePMC(query, pageSize) {
       // Canonical Section 7 Paper fields
       title: cleanHtmlText(item.title) || 'Untitled Study',
       authors: authorList,
-      journal: cleanHtmlText(item.journalInfo?.journal?.title || item.journalTitle || 'Scholarly Journal'),
-      publication_date: item.pubYear ? String(item.pubYear) : (item.journalInfo?.yearOfPublication ? String(item.journalInfo.yearOfPublication) : String(currentYear)),
-      study_type: 'Design not stated',
+      journal: PER.normaliseJournal(cleanHtmlText(item.journalInfo?.journal?.title || item.journalTitle || '')),
+      publication_date: String(PER.normaliseYear(item.pubYear || item.journalInfo?.yearOfPublication) || ''),
+      study_type: classifyStudyType(item.title, item.abstractText, item.pubTypeList?.pubType || []),
       publication_type: (Array.isArray(item.pubTypeList?.pubType) ? item.pubTypeList.pubType[0] : item.pubTypeList?.pubType) || 'Journal Article',
       relevance_percentage: 0,
-      abstract_summary: cleanHtmlText(item.abstractText || ''),
+      abstract_summary: PER.sanitizeAbstract(cleanHtmlText(item.abstractText || '')),
       doi: item.doi || '',
       pmid: item.pmid || '',
       pmcid: item.pmcid || '',
@@ -696,13 +737,13 @@ async function fetchEuropePMC(query, pageSize) {
       sources: ['Europe PMC'],
       id: item.id || item.pmid || item.doi || Math.random().toString(36).substring(7),
       authorsString: authorList.join(', '),
-      pubDate: item.pubYear ? String(item.pubYear) : (item.journalInfo?.yearOfPublication ? String(item.journalInfo.yearOfPublication) : String(currentYear)),
-      year: Number(item.pubYear) || (item.journalInfo?.yearOfPublication ? Number(item.journalInfo.yearOfPublication) : currentYear),
-      abstract: cleanHtmlText(item.abstractText || ''),
+      pubDate: String(PER.normaliseYear(item.pubYear || item.journalInfo?.yearOfPublication) || 'n.d.'),
+      year: PER.normaliseYear(item.pubYear || item.journalInfo?.yearOfPublication),
+      abstract: PER.sanitizeAbstract(cleanHtmlText(item.abstractText || '')),
       citationCount: Number(item.citedByCount || 0),
       isOpenAccess: item.isOpenAccess === 'Y',
       pubType: Array.isArray(item.pubTypeList?.pubType) ? item.pubTypeList.pubType : [item.pubTypeList?.pubType || 'Journal Article'],
-      studyType: 'Design not stated',
+      studyType: classifyStudyType(item.title, item.abstractText, item.pubTypeList?.pubType || []),
       userStatus: 'keep',
       userNote: ''
     };
@@ -758,7 +799,7 @@ async function fetchOpenAlex(query, pageSize, startYear) {
           const rawAuthors = (p.authorships || []).map(a => a.author?.display_name).filter(Boolean);
           const doi = p.doi ? p.doi.replace(/^https:\/\/doi\.org\//i, '') : '';
           const pmid = p.ids?.pmid ? p.ids.pmid.replace(/^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\//i, '').replace(/\/$/, '') : '';
-          const pmcid = p.ids?.pmcid ? p.ids.pmcid.replace(/^https:\/\/www\.ncbi\.nlm\.nih\.gov\/pmc\/articles\//i, '').replace(/\/$/, '') : '';
+          const pmcid = PER.normalisePmcid(p.ids?.pmcid);
           
           let abstract = '';
           if (p.abstract_inverted_index) {
@@ -778,20 +819,21 @@ async function fetchOpenAlex(query, pageSize, startYear) {
             title: cleanHtmlText(p.title) || 'Untitled Study',
             authors: rawAuthors.length > 0 ? rawAuthors : ['Unknown Authors'],
             authorsString: (rawAuthors.length > 0 ? rawAuthors : ['Unknown Authors']).join(', '),
-            journal: cleanHtmlText(p.primary_location?.source?.display_name || 'Academic Journal'),
-            year: p.publication_year || currentYear,
-            pubDate: String(p.publication_year || currentYear),
-            publication_date: String(p.publication_year || currentYear),
-            abstract: cleanHtmlText(abstract),
-            abstract_summary: cleanHtmlText(abstract),
+            journal: PER.normaliseJournal(cleanHtmlText(p.primary_location?.source?.display_name || '')),
+            year: PER.normaliseYear(p.publication_year),
+            pubDate: String(PER.normaliseYear(p.publication_year) || 'n.d.'),
+            publication_date: String(PER.normaliseYear(p.publication_year) || ''),
+            abstract: PER.sanitizeAbstract(cleanHtmlText(abstract)),
+            abstract_summary: PER.sanitizeAbstract(cleanHtmlText(abstract)),
             citationCount: Number(p.cited_by_count || 0),
             citation_count: Number(p.cited_by_count || 0),
             doi: doi,
             pmid: pmid,
             pmcid: pmcid,
             semantic_scholar_id: '',
-            study_type: 'Design not stated',
-            studyType: 'Design not stated',
+            study_type: classifyStudyType(p.title, abstract, [p.type]),
+            studyType: classifyStudyType(p.title, abstract, [p.type]),
+            openAlexType: p.type || '',
             publication_type: (p.type ? p.type.replace(/-/g, ' ') : 'Journal Article'),
             pubType: [p.type || 'Journal Article'],
             source: 'openalex',
@@ -812,7 +854,8 @@ async function fetchOpenAlex(query, pageSize, startYear) {
   return results.map(item => ({
     ...item,
     authors: Array.isArray(item.authors) ? item.authors : [item.authors || 'Unknown Authors'],
-    study_type: item.study_type || 'Design not stated',
+    study_type: classifyStudyType(item.title, item.abstract_summary || item.abstract, [item.openAlexType, item.crossrefType, ...(item.pubType || [])]),
+    studyType: classifyStudyType(item.title, item.abstract_summary || item.abstract, [item.openAlexType, item.crossrefType, ...(item.pubType || [])]),
     user_status: 'keep',
     user_note: ''
   }));
@@ -868,7 +911,7 @@ async function fetchCrossref(query, pageSize, startYear) {
             || item['published-print']?.['date-parts']?.[0]
             || item['published-online']?.['date-parts']?.[0]
             || item.created?.['date-parts']?.[0];
-          const pubYear = (Array.isArray(dateParts) && dateParts.length > 0 && Number(dateParts[0]) > 1900) ? Number(dateParts[0]) : currentYear;
+          const pubYear = (Array.isArray(dateParts) && dateParts.length > 0 && Number(dateParts[0]) > 1900) ? Number(dateParts[0]) : null;
 
           const doi = item.DOI || '';
           let abstract = item.abstract || '';
@@ -894,18 +937,19 @@ async function fetchCrossref(query, pageSize, startYear) {
             authorsString: authorsList.join(', '),
             journal: cleanHtmlText(journal),
             year: pubYear,
-            pubDate: String(pubYear),
-            publication_date: String(pubYear),
-            abstract: cleanHtmlText(abstract),
-            abstract_summary: cleanHtmlText(abstract),
+            pubDate: String(pubYear || 'n.d.'),
+            publication_date: String(pubYear || ''),
+            abstract: PER.sanitizeAbstract(cleanHtmlText(abstract)),
+            abstract_summary: PER.sanitizeAbstract(cleanHtmlText(abstract)),
             citationCount: citations,
             citation_count: citations,
             doi: doi,
             pmid: '',
             pmcid: '',
             semantic_scholar_id: '',
-            study_type: 'Design not stated',
-            studyType: 'Design not stated',
+            study_type: classifyStudyType(cleanTitle, abstract, [item.type]),
+            studyType: classifyStudyType(cleanTitle, abstract, [item.type]),
+            crossrefType: item.type || '',
             publication_type: item.type ? item.type.replace(/-/g, ' ') : 'Journal Article',
             pubType: [item.type || 'Journal Article'],
             source: 'crossref',
@@ -926,7 +970,8 @@ async function fetchCrossref(query, pageSize, startYear) {
   return results.map(item => ({
     ...item,
     authors: Array.isArray(item.authors) ? item.authors : [item.authors || 'Unknown Authors'],
-    study_type: item.study_type || 'Design not stated',
+    study_type: classifyStudyType(item.title, item.abstract_summary || item.abstract, [item.openAlexType, item.crossrefType, ...(item.pubType || [])]),
+    studyType: classifyStudyType(item.title, item.abstract_summary || item.abstract, [item.openAlexType, item.crossrefType, ...(item.pubType || [])]),
     user_status: 'keep',
     user_note: ''
   }));
@@ -988,12 +1033,12 @@ async function fetchSemanticScholar(query, pageSize, yearFilter) {
       // Canonical Section 7 Paper fields
       title: cleanHtmlText(item.title) || 'Untitled Study',
       authors: authorList,
-      journal: cleanHtmlText(item.venue || item.publicationVenue?.name || item.journal?.name || 'Academic Journal'),
-      publication_date: item.year ? String(item.year) : String(currentYear),
-      study_type: 'Design not stated',
+      journal: PER.normaliseJournal(cleanHtmlText(item.venue || item.publicationVenue?.name || item.journal?.name || '')),
+      publication_date: String(PER.normaliseYear(item.year) || ''),
+      study_type: classifyStudyType(item.title, item.abstract, item.publicationTypes || []),
       publication_type: (Array.isArray(item.publicationTypes) && item.publicationTypes[0]) ? item.publicationTypes[0] : 'Journal Article',
       relevance_percentage: 0,
-      abstract_summary: cleanHtmlText(item.abstract || ''),
+      abstract_summary: PER.sanitizeAbstract(cleanHtmlText(item.abstract || '')),
       doi: item.externalIds?.DOI || '',
       pmid: item.externalIds?.PubMed || '',
       pmcid: item.externalIds?.PubMedCentral || '',
@@ -1010,20 +1055,24 @@ async function fetchSemanticScholar(query, pageSize, yearFilter) {
       id: item.paperId,
       paperId: item.paperId,
       authorsString: authorList.join(', '),
-      pubDate: item.year ? String(item.year) : String(currentYear),
-      year: item.year || currentYear,
-      abstract: cleanHtmlText(item.abstract || ''),
+      pubDate: String(PER.normaliseYear(item.year) || 'n.d.'),
+      year: PER.normaliseYear(item.year),
+      abstract: PER.sanitizeAbstract(cleanHtmlText(item.abstract || '')),
       citationCount: Number(item.citationCount || 0),
       isOpenAccess: Boolean(item.openAccessPdf?.url),
       openAccessPdfUrl: item.openAccessPdf?.url || '',
       pubType: Array.isArray(item.publicationTypes) && item.publicationTypes.length > 0 ? item.publicationTypes : ['Journal Article'],
-      studyType: 'Design not stated',
+      studyType: classifyStudyType(item.title, item.abstract, item.publicationTypes || []),
       userStatus: 'keep',
       userNote: ''
     };
   });
 }
 
+function classifyStudyType(title = '', abstract = '', pubTypes = []) {
+  // Audit D-06: shared classifier (public/evidence-rules.js); metadata first, reviews never labelled as trials.
+  return window.PrepptEvidenceRules.classifyStudyDesign({ title, abstract, pubType: pubTypes });
+}
 function deduplicatePapers(rawPapers) {
   const pmidMap = new Map();
   const pmcidMap = new Map();
@@ -1116,61 +1165,28 @@ function calculateTokenOverlap(a, b) {
 }
 
 /**
- * Computes relevance percentage (0-100%) estimated from:
- * - Title keyword match (high weight)
- * - Abstract match
- * - Approved keywords overlap
- * - Semantic topic overlap
- * - Best paper types prioritization (RCTs, Meta-analyses, Cohorts)
+ * Relevance score 0–100 (audit D-05 / D-07), see public/evidence-rules.js:
+ *  - up to 60 pts: coverage of every approved concept (title > abstract); a missing concept caps the score at 35
+ *  - up to 20 pts: evidence design (RCT > SR/MA > guideline > cohort > ... > protocol)
+ *  - up to 10 pts: citations (log scale); 5 pts abstract present; 5 pts found by more than one source
+ *  - minus 30 pts when the paper's population contradicts the topic (e.g. HFrEF for an HFpEF topic)
  */
 function computeRelevanceRanking(papers, topic, approvedKeywords) {
-  const topicWords = cleanQueryKeywords(topic).toLowerCase().split(/\s+/).filter(w => w.length > 2);
-  const kwWords = [
-    ...(approvedKeywords.primaryKeywords || []),
-    ...(approvedKeywords.synonyms || []),
-    ...(approvedKeywords.meshConcepts || [])
-  ].map(s => s.toLowerCase()).filter(Boolean);
+  const rules = window.PrepptEvidenceRules;
+  const groups = (state.approvedStrategy && Array.isArray(state.approvedStrategy.conceptGroups) && state.approvedStrategy.conceptGroups.length)
+    ? state.approvedStrategy.conceptGroups
+    : rules.conceptGroupsFromKeywords(approvedKeywords);
 
   return papers.map(paper => {
-    let rawScore = 0;
-    const titleLower = (paper.title || '').toLowerCase();
-    const abstractLower = (paper.abstract_summary || paper.abstract || '').toLowerCase();
-
-    // 1. Title match (highest weight)
-    topicWords.forEach(w => {
-      if (titleLower.includes(w)) rawScore += 20;
-      if (abstractLower.includes(w)) rawScore += 6;
-    });
-
-    // 2. Approved keywords & MeSH overlap
-    kwWords.forEach(kw => {
-      if (titleLower.includes(kw)) rawScore += 16;
-      else if (abstractLower.includes(kw)) rawScore += 6;
-    });
-
-    // 3. Select best paper types according to relevance (RCT, Meta-Analysis, Cohorts prioritized)
-    const st = (paper.study_type || paper.studyType || '').toLowerCase();
-    if (st.includes('randomized') || st.includes('meta-analysis') || st.includes('systematic review')) {
-      rawScore += 18;
-    } else if (st.includes('trial') || st.includes('cohort') || st.includes('prospective')) {
-      rawScore += 12;
-    } else {
-      rawScore += 6;
-    }
-
-    // 4. Citation and semantic richness
-    if (paper.abstract && paper.abstract.length > 150) rawScore += 8;
-    if (paper.source === 'both') rawScore += 8;
-
-    // Normalize to 65% - 99% percentage scale for presentation ranking
-    const pct = Math.min(99, Math.max(65, Math.round(55 + (rawScore * 0.40))));
-
-    paper.relevancePercentage = pct;
-    paper.relevance_percentage = pct;
-    paper.rankingScore = rawScore;
-
+    const r = rules.scorePaperRelevance(paper, groups, topic);
+    paper.relevancePercentage = r.score;
+    paper.relevance_percentage = r.score;
+    paper.rankingScore = r.score;
+    paper.relevanceReasons = r.reasons;
+    paper.missingConcepts = r.missingConcepts;
+    paper.populationMismatch = r.populationMismatch;
     return paper;
-  }).sort((a, b) => b.rankingScore - a.rankingScore);
+  }).sort((a, b) => b.rankingScore - a.rankingScore || (b.citationCount || 0) - (a.citationCount || 0));
 }
 
 // ==========================================
@@ -1433,6 +1449,7 @@ function togglePaperSelection(paperId) {
 
   updateReviewMetrics();
   renderPaperCards();
+  saveSession();
 }
 
 function togglePaperStatus(paperId, status) {
@@ -1453,6 +1470,7 @@ function togglePaperStatus(paperId, status) {
 
   updateReviewMetrics();
   renderPaperCards();
+  saveSession();
 }
 
 function toggleInlineNoteEditor(paperId) {
@@ -1534,20 +1552,39 @@ function promptUserNote(paperId) {
 // No removed-paper recovery list required.
 function permanentlyRemovePaper(paperId) {
   const paper = state.allPapers.find(p => p.id === paperId);
-  const titleSnip = paper ? paper.title.substring(0, 30) : '';
+  if (!paper) return;
+  const titleSnip = paper.title.substring(0, 40);
+  const index = state.allPapers.indexOf(paper);
+  const wasSelected = state.selectedPapers.some(p => p.id === paperId);
 
-  if (paper) {
-    paper.user_status = 'removed';
-    paper.userStatus = 'removed';
-    state.projectRun.removed_papers.push(paper);
-  }
-
+  paper.user_status = 'removed';
+  paper.userStatus = 'removed';
+  state.projectRun.removed_papers.push(paper);
   state.allPapers = state.allPapers.filter(p => p.id !== paperId);
   state.selectedPapers = state.selectedPapers.filter(p => p.id !== paperId);
 
-  showToast(`Permanently removed: "${titleSnip}..."`);
+  // Keep the selection at the target with the next on-topic paper (audit D-23)
+  const added = wasSelected ? backfillSelection() : null;
+
   updateReviewMetrics();
   renderPaperCards();
+  saveSession();
+
+  showUndoBar(
+    `Removed "${titleSnip}…"${added ? `; added "${added.title.substring(0, 40)}…" to keep ${state.targetPapers} papers` : ''}.`,
+    () => {
+      state.projectRun.removed_papers = state.projectRun.removed_papers.filter(p => p.id !== paperId);
+      paper.user_status = 'keep';
+      paper.userStatus = 'keep';
+      state.allPapers.splice(Math.min(index, state.allPapers.length), 0, paper);
+      if (added) state.selectedPapers = state.selectedPapers.filter(p => p.id !== added.id);
+      if (wasSelected) state.selectedPapers.push(paper);
+      updateReviewMetrics();
+      renderPaperCards();
+      saveSession();
+      showToast('Removal undone.');
+    }
+  );
 }
 
 // ==========================================
@@ -1598,6 +1635,7 @@ async function handleApproveSelectedPapers() {
     document.getElementById('step-6-section').style.display = 'none';
     renderStep8DeckStudio();
     setStepNav(8);
+    saveSession();
     document.getElementById('step-8-section').scrollIntoView({ behavior: 'smooth' });
     showToast('Evidence-based synthesis plan, research gaps, and presentation deck synthesized successfully!');
   } catch (err) {
@@ -1822,6 +1860,7 @@ function renderStep8DeckStudio() {
 
     slidesContainer.appendChild(card);
   });
+  attachSlideEditors();
 
   // Attach keyboard navigation for slides (ArrowLeft / ArrowRight / 1-9)
   if (!window._slideNavKeydownAttached) {
@@ -1917,17 +1956,20 @@ async function runPreExportValidation() {
       if (hasFailures) {
         exportBtn.disabled = true;
         exportBtn.setAttribute('aria-disabled', 'true');
-        exportBtn.style.opacity = '0.5';
-        exportBtn.innerHTML = '<span>⚠️ Export Blocked: Checks Failed</span>';
+        exportBtn.style.opacity = '1';
+        exportBtn.style.background = '#64748b'; // grey: blocked is not a success state (audit D-31)
+        exportBtn.innerHTML = '<span>⛔ Export blocked: fix the failed checks</span>';
       } else if (hasWarnings && warningsCheckbox && !warningsCheckbox.checked) {
         exportBtn.disabled = true;
         exportBtn.setAttribute('aria-disabled', 'true');
-        exportBtn.style.opacity = '0.6';
-        exportBtn.innerHTML = '<span>⚠️ Review Warnings to Enable Export</span>';
+        exportBtn.style.opacity = '1';
+        exportBtn.style.background = '#b45309';
+        exportBtn.innerHTML = '<span>⚠️ Review warnings to enable export</span>';
       } else {
         exportBtn.disabled = false;
         exportBtn.removeAttribute('aria-disabled');
         exportBtn.style.opacity = '1';
+        exportBtn.style.background = '#15803d';
         exportBtn.innerHTML = '<span class="btn-icon">📄</span><span>Export to Word</span>';
       }
     }
@@ -2124,7 +2166,219 @@ async function exportToWord() {
 // ==========================================
 // EVENT LISTENERS INITIALIZATION
 // ==========================================
+
+// ==========================================
+// SESSION PERSISTENCE, UNDO & SLIDE EDITING (audit D-22, D-23, D-24)
+// ==========================================
+const PREPPT_SESSION_KEY = 'preppt:session:v1';
+
+function saveSession() {
+  try {
+    const snapshot = {
+      savedAt: new Date().toISOString(),
+      step: state.currentStep,
+      inputs: {
+        topic: state.topic, shortTitle: state.shortTitle, targetPapers: state.targetPapers, startYear: state.startYear,
+        audience: state.audience, slideCount: state.slideCount, density: state.density, visualStyle: state.visualStyle
+      },
+      keywordsText: ['kw-primary-input', 'kw-synonyms-input', 'kw-mesh-input'].map(id => document.getElementById(id)?.value || ''),
+      strategyText: ['pmc-query-input', 's2-query-input'].map(id => document.getElementById(id)?.value || ''),
+      approvedKeywords: state.approvedKeywords,
+      approvedStrategy: state.approvedStrategy,
+      allPapers: state.allPapers,
+      selectedIds: (state.selectedPapers || []).map(p => p.id),
+      removedPapers: state.projectRun.removed_papers || [],
+      deck: state.deck
+    };
+    sessionStorage.setItem(PREPPT_SESSION_KEY, JSON.stringify(snapshot));
+  } catch (e) {
+    // storage may be full or blocked; the app keeps working without persistence
+  }
+}
+
+function clearSession() {
+  try { sessionStorage.removeItem(PREPPT_SESSION_KEY); } catch (e) { /* ignore */ }
+}
+
+function showOnlySection(id) {
+  ['step-1-section', 'step-2-section', 'step-3-section', 'step-4-section', 'step-6-section', 'step-8-section'].forEach(sid => {
+    const el = document.getElementById(sid);
+    if (el) el.style.display = sid === id ? 'block' : 'none';
+  });
+}
+
+function restoreSession(snap) {
+  const i = snap.inputs || {};
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined && v !== null) el.value = v; };
+  setVal('topic-input', i.topic); setVal('short-title-input', i.shortTitle); setVal('target-papers-input', i.targetPapers);
+  setVal('start-year-input', i.startYear); setVal('audience-select', i.audience); setVal('slide-count-input', i.slideCount);
+  setVal('density-select', i.density); setVal('visual-style-input', i.visualStyle);
+  Object.assign(state, { topic: i.topic, shortTitle: i.shortTitle, targetPapers: i.targetPapers, startYear: i.startYear,
+    audience: i.audience, slideCount: i.slideCount, density: i.density, visualStyle: i.visualStyle });
+  ['kw-primary-input', 'kw-synonyms-input', 'kw-mesh-input'].forEach((id, k) => setVal(id, (snap.keywordsText || [])[k]));
+  ['pmc-query-input', 's2-query-input'].forEach((id, k) => setVal(id, (snap.strategyText || [])[k]));
+  if (snap.approvedKeywords) state.approvedKeywords = snap.approvedKeywords;
+  if (snap.approvedStrategy) state.approvedStrategy = snap.approvedStrategy;
+  if (Array.isArray(snap.allPapers)) {
+    state.allPapers = snap.allPapers;
+    const ids = new Set(snap.selectedIds || []);
+    state.selectedPapers = snap.allPapers.filter(p => ids.has(p.id));
+    state.projectRun.removed_papers = snap.removedPapers || [];
+  }
+  state.deck = snap.deck || null;
+
+  if (state.deck) {
+    showOnlySection('step-8-section');
+    renderStep8DeckStudio();
+    setStepNav(8);
+  } else if (state.allPapers && state.allPapers.length) {
+    showOnlySection('step-6-section');
+    renderStep6ReviewScreen();
+    setStepNav(6);
+  } else if (snap.step === 3) {
+    showOnlySection('step-3-section');
+    setStepNav(3);
+  } else if (snap.step === 2) {
+    showOnlySection('step-2-section');
+    setStepNav(2);
+  }
+  showToast('Previous session restored.');
+}
+
+function offerSessionRestore() {
+  let snap = null;
+  try { snap = JSON.parse(sessionStorage.getItem(PREPPT_SESSION_KEY) || 'null'); } catch (e) { snap = null; }
+  if (!snap || !snap.inputs || !snap.inputs.topic) return;
+  const bar = document.createElement('div');
+  bar.id = 'session-restore-bar';
+  bar.className = 'alert-box alert-info session-restore-bar';
+  bar.setAttribute('role', 'region');
+  bar.setAttribute('aria-label', 'Resume previous work');
+  const when = new Date(snap.savedAt);
+  const label = document.createElement('span');
+  label.textContent = `Resume your previous work on "${snap.inputs.topic}" (saved ${when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})?`;
+  const resume = document.createElement('button');
+  resume.type = 'button'; resume.className = 'primary'; resume.textContent = 'Resume';
+  const fresh = document.createElement('button');
+  fresh.type = 'button'; fresh.className = 'secondary'; fresh.textContent = 'Start over';
+  resume.addEventListener('click', () => { bar.remove(); restoreSession(snap); });
+  fresh.addEventListener('click', () => { bar.remove(); clearSession(); });
+  bar.append(label, resume, fresh);
+  const main = document.querySelector('main');
+  if (main) main.insertBefore(bar, main.firstChild);
+}
+
+/** After a removal, keep the selection at the target by adding the next on-topic paper (audit D-23). */
+function backfillSelection() {
+  const target = state.targetPapers || 0;
+  const selectedIds = new Set(state.selectedPapers.map(p => p.id));
+  if (state.selectedPapers.length >= target) return null;
+  const filters = getSourceFilters();
+  const next = state.allPapers.find(p => !selectedIds.has(p.id) && (!p.missingConcepts || p.missingConcepts.length === 0) && !p.populationMismatch && p.study_type !== 'Study protocol' && !window.PrepptRenderHelpers.getPaperFilterExclusionReason(p, filters));
+  if (next) state.selectedPapers.push(next);
+  return next || null;
+}
+
+function showUndoBar(message, onUndo) {
+  let bar = document.getElementById('undo-bar');
+  if (bar) bar.remove();
+  bar = document.createElement('div');
+  bar.id = 'undo-bar';
+  bar.className = 'undo-bar';
+  bar.setAttribute('role', 'status');
+  bar.setAttribute('aria-live', 'polite');
+  const text = document.createElement('span');
+  text.textContent = message;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'secondary';
+  btn.textContent = 'Undo';
+  btn.addEventListener('click', () => { bar.remove(); onUndo(); });
+  bar.append(text, btn);
+  document.body.appendChild(bar);
+  setTimeout(() => { if (bar.isConnected) bar.remove(); }, 12000);
+}
+
+/** Inline editing of a slide's main message and on-slide text, followed by re-validation (audit D-24). */
+function attachSlideEditors() {
+  document.querySelectorAll('.btn-edit-slide').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const num = Number(btn.dataset.slide);
+      const slide = state.deck.slides.find(s => (s.slideNumber || s.slide_number) === num);
+      const card = document.getElementById(`slide-card-${num}`);
+      if (!slide || !card || card.querySelector('.slide-editor')) return;
+      const editor = document.createElement('div');
+      editor.className = 'slide-editor';
+      const mmLabel = document.createElement('label');
+      mmLabel.textContent = 'Main message';
+      const mm = document.createElement('textarea');
+      mm.className = 'form-textarea'; mm.rows = 2; mm.value = slide.main_message || slide.mainMessage || '';
+      mmLabel.appendChild(mm);
+      const txLabel = document.createElement('label');
+      txLabel.textContent = 'On-slide text (one bullet per line)';
+      const tx = document.createElement('textarea');
+      tx.className = 'form-textarea'; tx.rows = 6;
+      tx.value = String(slide.on_slide_text || slide.onSlideText || '').split('\n').map(l => l.replace(/^•\s*/, '')).join('\n');
+      txLabel.appendChild(tx);
+      const save = document.createElement('button');
+      save.type = 'button'; save.className = 'primary'; save.textContent = 'Save and re-check';
+      const cancel = document.createElement('button');
+      cancel.type = 'button'; cancel.className = 'secondary'; cancel.textContent = 'Cancel';
+      const row = document.createElement('div');
+      row.className = 'slide-editor-actions';
+      row.append(save, cancel);
+      editor.append(mmLabel, txLabel, row);
+      card.querySelector('.slide-body').prepend(editor);
+      mm.focus();
+      cancel.addEventListener('click', () => editor.remove());
+      save.addEventListener('click', async () => {
+        const lines = tx.value.split('\n').map(l => l.trim()).filter(Boolean);
+        const oldData = Array.isArray(slide.bulletsData) ? slide.bulletsData : [];
+        const bulletsData = lines.map(l => {
+          const text = `• ${l}`;
+          const same = oldData.find(b => b && String(b.text).replace(/^•\s*/, '') === l);
+          return same ? { ...same, text } : { text, isFinding: false, userEdited: true };
+        });
+        const onSlide = bulletsData.map(b => b.text).join('\n');
+        Object.assign(slide, {
+          main_message: mm.value.trim(), mainMessage: mm.value.trim(),
+          on_slide_text: onSlide, onSlideText: onSlide, bullets: bulletsData.map(b => b.text), bulletsData, userEdited: true
+        });
+        card.innerHTML = window.PrepptRenderHelpers.buildSlideCardHtml(slide, state.deck.slides.length);
+        attachSlideEditors();
+        saveSession();
+        showToast(`Slide ${num} updated. Re-running pre-export checks…`);
+        await runPreExportValidation();
+      });
+    });
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+  offerSessionRestore();
+
+  // Visual-style radio group: roving tabindex and arrow keys (WAI-ARIA radio group pattern)
+  const vsGroup = document.getElementById('visual-style-group');
+  if (vsGroup) {
+    const radios = () => Array.from(vsGroup.querySelectorAll('[role="radio"]'));
+    const syncTabIndex = () => radios().forEach(r => r.setAttribute('tabindex', r.getAttribute('aria-checked') === 'true' ? '0' : '-1'));
+    syncTabIndex();
+    vsGroup.addEventListener('click', () => setTimeout(syncTabIndex, 0));
+    vsGroup.addEventListener('keydown', e => {
+      const list = radios();
+      const i = list.indexOf(document.activeElement);
+      if (i < 0) return;
+      let next = null;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = list[(i + 1) % list.length];
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = list[(i - 1 + list.length) % list.length];
+      if (next) {
+        e.preventDefault();
+        next.click();
+        next.focus();
+        syncTabIndex();
+      }
+    });
+  }
   // Step 1 Form
   const inputsForm = document.getElementById('inputs-form');
   inputsForm.addEventListener('submit', handleStep1Submit);
@@ -2150,34 +2404,24 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Numeric Inputs Real-Time Clamping & Validation
-  const targetInput = document.getElementById('target-papers-input');
-  if (targetInput) {
-    targetInput.addEventListener('change', () => {
-      let val = parseInt(targetInput.value, 10);
-      if (isNaN(val) || val < 3) targetInput.value = 3;
-      else if (val > 50) targetInput.value = 50;
-    });
-  }
-
-  const slideInput = document.getElementById('slide-count-input');
-  if (slideInput) {
-    slideInput.addEventListener('change', () => {
-      let val = parseInt(slideInput.value, 10);
-      if (isNaN(val) || val < 8) slideInput.value = 8;
-      else if (val > 30) slideInput.value = 30;
-    });
-  }
-
-  const yearInput = document.getElementById('start-year-input');
-  if (yearInput) {
-    yearInput.addEventListener('change', () => {
-      const cy = new Date().getFullYear();
-      let val = parseInt(yearInput.value, 10);
-      if (isNaN(val) || val < 1900) yearInput.value = 1900;
-      else if (val > cy) yearInput.value = cy;
-    });
-  }
+  // Numeric inputs: validate on change and explain the rule inline; never silently change the user's value
+  const cy = new Date().getFullYear();
+  const yearEl = document.getElementById('start-year-input');
+  if (yearEl) yearEl.setAttribute('max', String(cy));
+  [
+    ['target-papers-input', v => /^\d+$/.test(v) && +v >= 3 && +v <= 50, 'Enter a whole number from 3 to 50.'],
+    ['start-year-input', v => /^\d{4}$/.test(v) && +v >= 1900 && +v <= cy, `Enter a year from 1900 to ${cy}.`],
+    ['slide-count-input', v => /^\d+$/.test(v) && +v >= 8 && +v <= 30, 'Enter a whole number from 8 to 30.']
+  ].forEach(([id, ok, msg]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('change', () => setFieldError(id, ok(el.value.trim()) ? '' : msg));
+    el.addEventListener('input', () => { if (ok(el.value.trim())) setFieldError(id, ''); });
+  });
+  ['topic-input', 'short-title-input'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', () => { if (el.value.trim()) setFieldError(id, ''); });
+  });
 
   // Quick Chips
   document.querySelectorAll('.quick-chip').forEach(chip => {
