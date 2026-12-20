@@ -544,25 +544,63 @@ async function executeLiteratureRetrieval() {
     const metricsGrid = document.getElementById('retrieval-metrics-grid');
     if (metricsGrid) metricsGrid.style.display = 'grid';
 
+    // Server-side batch enrichment (assurance tier, publicationKind, language, studyDesign, journalDisplayName)
+    if (progressStatus) progressStatus.textContent = 'Checking PubMed indexing, study types, and language...';
+    try {
+      const enrichPayload = unique.slice(0, 150).map(p => ({
+        id: p.id,
+        doi: p.doi || '',
+        pmid: p.pmid || '',
+        title: p.title || '',
+        abstract: p.abstract || p.abstract_summary || '',
+        journal: p.journal || '',
+        source: p.source || '',
+        sources: p.sources || [],
+        indexedIn: p.indexedIn || '',
+        pubType: p.pubType || p.publication_type || '',
+        type: p.type || ''
+      }));
+      const enrichRes = await fetch('/api/enrich', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ papers: enrichPayload })
+      });
+      if (!enrichRes.ok) throw new Error(`HTTP ${enrichRes.status}`);
+      const enrichData = await enrichRes.json();
+      const map = enrichData?.results || {};
+      unique.forEach(p => {
+        const info = map[p.id];
+        if (info) {
+          p.assuranceTier = info.assuranceTier;
+          p.indexedIn = info.indexedIn;
+          p.publicationKind = info.publicationKind;
+          p.language = info.language;
+          p.studyDesign = info.studyDesign;
+          p.studyType = info.studyDesign || p.studyType;
+          p.study_type = info.studyDesign || p.study_type;
+          p.journalDisplayName = info.journalDisplayName;
+          p.journal = info.journalDisplayName || p.journal;
+          p.reasons = info.reasons || [];
+        }
+      });
+    } catch (enrichErr) {
+      console.warn('Paper enrichment unavailable:', enrichErr.message);
+      unique.forEach(p => {
+        if (!p.assuranceTier) p.assuranceTier = 'unknown';
+        p.assuranceBadgeLabel = 'Not checked';
+        p.enrichFailed = true;
+      });
+      if (warningBanner) {
+        warningBanner.style.display = 'flex';
+        warningBanner.innerHTML = `<span class="warning-icon">⚠️</span><div><strong>Source Check Notice:</strong> Venue assurance verification was unavailable (${escapeHtml(enrichErr.message)}). Papers are marked "Not checked".</div>`;
+      }
+    }
+
     // Step 5: Relevance Ranking
     const ranked = computeRelevanceRanking(unique, state.topic, state.approvedKeywords);
 
     state.allPapers = ranked;
-
-    // Check for shortfall
-    const shortfallAlert = document.getElementById('shortfall-alert');
-    if (shortfallAlert) {
-      if (ranked.length < state.targetPapers) {
-        shortfallAlert.style.display = 'block';
-        shortfallAlert.innerHTML = `<strong>Literature Shortfall Notice:</strong> You requested a target of ${escapeHtml(state.targetPapers)} final papers, but only ${escapeHtml(ranked.length)} eligible studies were identified between ${escapeHtml(state.startYear)} and ${escapeHtml(new Date().getFullYear())}. All ${escapeHtml(ranked.length)} available papers are presented below.`;
-      } else {
-        shortfallAlert.style.display = 'none';
-      }
-    }
-
-    // Pre-select the top targetPapers
-    const targetSlice = ranked.slice(0, state.targetPapers);
-    state.selectedPapers = [...targetSlice];
+    applySourceFiltersAndSelection(true);
 
     // Restore any existing notes and update literature statistics
     restoreNotesFromStorage();
@@ -572,7 +610,7 @@ async function executeLiteratureRetrieval() {
     state.projectRun.retrieved_papers = mergedRaw;
     state.projectRun.deduplicated_papers = unique;
     state.projectRun.ranked_papers = ranked;
-    state.projectRun.selected_papers = [...targetSlice];
+    state.projectRun.selected_papers = [...state.selectedPapers];
     state.projectRun.retrieval_status = unavailableSourceWarning ? 'partial_failure' : 'completed';
 
     if (progressFill) progressFill.style.width = '100%';
@@ -639,7 +677,7 @@ async function fetchEuropePMC(query, pageSize) {
       authors: authorList,
       journal: cleanHtmlText(item.journalInfo?.journal?.title || item.journalTitle || 'Scholarly Journal'),
       publication_date: item.pubYear ? String(item.pubYear) : (item.journalInfo?.yearOfPublication ? String(item.journalInfo.yearOfPublication) : String(currentYear)),
-      study_type: classifyStudyType(item.title, item.abstractText),
+      study_type: 'Design not stated',
       publication_type: (Array.isArray(item.pubTypeList?.pubType) ? item.pubTypeList.pubType[0] : item.pubTypeList?.pubType) || 'Journal Article',
       relevance_percentage: 0,
       abstract_summary: cleanHtmlText(item.abstractText || ''),
@@ -664,7 +702,7 @@ async function fetchEuropePMC(query, pageSize) {
       citationCount: Number(item.citedByCount || 0),
       isOpenAccess: item.isOpenAccess === 'Y',
       pubType: Array.isArray(item.pubTypeList?.pubType) ? item.pubTypeList.pubType : [item.pubTypeList?.pubType || 'Journal Article'],
-      studyType: classifyStudyType(item.title, item.abstractText),
+      studyType: 'Design not stated',
       userStatus: 'keep',
       userNote: ''
     };
@@ -752,8 +790,8 @@ async function fetchOpenAlex(query, pageSize, startYear) {
             pmid: pmid,
             pmcid: pmcid,
             semantic_scholar_id: '',
-            study_type: classifyStudyType(p.title, abstract),
-            studyType: classifyStudyType(p.title, abstract),
+            study_type: 'Design not stated',
+            studyType: 'Design not stated',
             publication_type: (p.type ? p.type.replace(/-/g, ' ') : 'Journal Article'),
             pubType: [p.type || 'Journal Article'],
             source: 'openalex',
@@ -774,7 +812,7 @@ async function fetchOpenAlex(query, pageSize, startYear) {
   return results.map(item => ({
     ...item,
     authors: Array.isArray(item.authors) ? item.authors : [item.authors || 'Unknown Authors'],
-    study_type: item.study_type || classifyStudyType(item.title, item.abstract_summary),
+    study_type: item.study_type || 'Design not stated',
     user_status: 'keep',
     user_note: ''
   }));
@@ -866,8 +904,8 @@ async function fetchCrossref(query, pageSize, startYear) {
             pmid: '',
             pmcid: '',
             semantic_scholar_id: '',
-            study_type: classifyStudyType(cleanTitle, abstract),
-            studyType: classifyStudyType(cleanTitle, abstract),
+            study_type: 'Design not stated',
+            studyType: 'Design not stated',
             publication_type: item.type ? item.type.replace(/-/g, ' ') : 'Journal Article',
             pubType: [item.type || 'Journal Article'],
             source: 'crossref',
@@ -888,7 +926,7 @@ async function fetchCrossref(query, pageSize, startYear) {
   return results.map(item => ({
     ...item,
     authors: Array.isArray(item.authors) ? item.authors : [item.authors || 'Unknown Authors'],
-    study_type: item.study_type || classifyStudyType(item.title, item.abstract_summary),
+    study_type: item.study_type || 'Design not stated',
     user_status: 'keep',
     user_note: ''
   }));
@@ -952,7 +990,7 @@ async function fetchSemanticScholar(query, pageSize, yearFilter) {
       authors: authorList,
       journal: cleanHtmlText(item.venue || item.publicationVenue?.name || item.journal?.name || 'Academic Journal'),
       publication_date: item.year ? String(item.year) : String(currentYear),
-      study_type: classifyStudyType(item.title, item.abstract),
+      study_type: 'Design not stated',
       publication_type: (Array.isArray(item.publicationTypes) && item.publicationTypes[0]) ? item.publicationTypes[0] : 'Journal Article',
       relevance_percentage: 0,
       abstract_summary: cleanHtmlText(item.abstract || ''),
@@ -979,22 +1017,11 @@ async function fetchSemanticScholar(query, pageSize, yearFilter) {
       isOpenAccess: Boolean(item.openAccessPdf?.url),
       openAccessPdfUrl: item.openAccessPdf?.url || '',
       pubType: Array.isArray(item.publicationTypes) && item.publicationTypes.length > 0 ? item.publicationTypes : ['Journal Article'],
-      studyType: classifyStudyType(item.title, item.abstract),
+      studyType: 'Design not stated',
       userStatus: 'keep',
       userNote: ''
     };
   });
-}
-
-function classifyStudyType(title = '', abstract = '') {
-  const t = `${title} ${abstract}`.toLowerCase();
-  if (/randomized controlled trial|randomised controlled trial|\brct\b/i.test(t)) return 'Randomized Controlled Trial';
-  if (/systematic review|meta-analysis|meta analysis/i.test(t)) return 'Systematic Review / Meta-Analysis';
-  if (/cohort study|prospective cohort|longitudinal/i.test(t)) return 'Prospective Cohort Study';
-  if (/case-control|case control/i.test(t)) return 'Case-Control Study';
-  if (/cross-sectional|cross sectional/i.test(t)) return 'Cross-Sectional Study';
-  if (/phase [123iIvV]{1,3} trial|clinical trial/i.test(t)) return 'Clinical Trial';
-  return 'Primary Empirical Study';
 }
 
 function deduplicatePapers(rawPapers) {
@@ -1208,13 +1235,88 @@ function updateReviewMetrics() {
   updateStatsPanel(state.allPapers);
 }
 
+function getSourceFilters() {
+  return {
+    includeConference: Boolean(document.getElementById('filter-conference')?.checked),
+    includePreprints: Boolean(document.getElementById('filter-preprints')?.checked),
+    includeDatasetsTheses: Boolean(document.getElementById('filter-datasets-theses')?.checked),
+    englishOnly: document.getElementById('filter-english-only') ? Boolean(document.getElementById('filter-english-only').checked) : true,
+    includeLowAssurance: Boolean(document.getElementById('filter-low-assurance')?.checked)
+  };
+}
+
+function applySourceFiltersAndSelection(reselectDefaults = true) {
+  const filters = getSourceFilters();
+  const { selected, eligible, excluded, reasonCounts } = window.PrepptRenderHelpers.selectDefaultPapers(
+    state.allPapers || [],
+    state.targetPapers || 10,
+    filters
+  );
+
+  if (reselectDefaults) {
+    state.selectedPapers = [...selected];
+  } else {
+    const eligibleIds = new Set(eligible.map(p => p.id));
+    state.selectedPapers = (state.selectedPapers || []).filter(p => eligibleIds.has(p.id));
+  }
+
+  const shortfallAlert = document.getElementById('shortfall-alert');
+  if (shortfallAlert) {
+    if (eligible.length < state.targetPapers) {
+      const reasonParts = Object.entries(reasonCounts).map(([r, c]) => `${c} ${r}`);
+      const reasonSummary = reasonParts.length > 0 ? ` Excluded by filters: ${reasonParts.join(', ')}.` : '';
+      shortfallAlert.style.display = 'block';
+      shortfallAlert.innerHTML = `<strong>Literature Shortfall Notice:</strong> You requested a target of ${escapeHtml(state.targetPapers)} final papers, but only ${escapeHtml(eligible.length)} eligible studies were identified between ${escapeHtml(state.startYear)} and ${escapeHtml(new Date().getFullYear())}.${escapeHtml(reasonSummary)}`;
+    } else {
+      shortfallAlert.style.display = 'none';
+    }
+  }
+
+  const excludedDetails = document.getElementById('excluded-papers-details');
+  const excludedSummary = document.getElementById('excluded-papers-summary');
+  const excludedList = document.getElementById('excluded-papers-list');
+  if (excludedDetails && excludedSummary && excludedList) {
+    if (excluded.length > 0) {
+      excludedDetails.style.display = 'block';
+      excludedSummary.textContent = `Excluded (${excluded.length})`;
+      excludedList.innerHTML = '';
+      excluded.forEach(({ paper, reason }) => {
+        const row = document.createElement('div');
+        row.className = 'excluded-paper-row';
+        row.innerHTML = window.PrepptRenderHelpers.buildExcludedPaperRowHtml(paper, reason);
+        excludedList.appendChild(row);
+      });
+      excludedList.querySelectorAll('.btn-include-anyway').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const pid = e.currentTarget.dataset.id;
+          const target = (state.allPapers || []).find(p => p.id === pid);
+          if (target) {
+            target.userIncludedAnyway = true;
+            if (!state.selectedPapers.some(p => p.id === pid)) {
+              state.selectedPapers.push(target);
+            }
+            applySourceFiltersAndSelection(false);
+          }
+        });
+      });
+    } else {
+      excludedDetails.style.display = 'none';
+      excludedList.innerHTML = '';
+    }
+  }
+
+  updateReviewMetrics();
+  renderPaperCards();
+}
+
 function renderPaperCards() {
   const container = document.getElementById('papers-list');
 
   const filterText = (document.getElementById('paper-search-filter')?.value || '').toLowerCase();
   const sortMode = document.getElementById('paper-sort-select')?.value || 'relevance';
 
-  let papers = [...state.allPapers];
+  const filters = getSourceFilters();
+  let papers = (state.allPapers || []).filter(p => !window.PrepptRenderHelpers.getPaperFilterExclusionReason(p, filters));
 
   if (filterText) {
     papers = papers.filter(p =>
@@ -2127,10 +2229,18 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-approve-papers').addEventListener('click', handleApproveSelectedPapers);
 
   document.getElementById('btn-select-all').addEventListener('click', () => {
-    state.selectedPapers = [...state.allPapers];
+    const filters = getSourceFilters();
+    state.selectedPapers = (state.allPapers || []).filter(p => !window.PrepptRenderHelpers.getPaperFilterExclusionReason(p, filters));
     updateReviewMetrics();
     renderPaperCards();
-    showToast('Selected all candidate papers.');
+    showToast('Selected all eligible candidate papers.');
+  });
+
+  ['filter-conference', 'filter-preprints', 'filter-datasets-theses', 'filter-english-only', 'filter-low-assurance'].forEach(fid => {
+    const el = document.getElementById(fid);
+    if (el) {
+      el.addEventListener('change', () => applySourceFiltersAndSelection(true));
+    }
   });
 
   document.getElementById('btn-deselect-all').addEventListener('click', () => {

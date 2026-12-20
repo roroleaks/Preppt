@@ -278,7 +278,7 @@ test.describe('Preppt Browser Smoke Suite', () => {
       id: 'xss-1',
       title: maliciousTitle,
       doi: maliciousDoi,
-      pmid: '',
+      pmid: '39999999',
       abstract: 'Artificial Intelligence in Assisted Reproduction clinical outcomes.'
     };
     await page.route('https://www.ebi.ac.uk/europepmc/**', (route) =>
@@ -338,5 +338,87 @@ test.describe('Preppt Browser Smoke Suite', () => {
     expect(dialogs).toEqual([]);
     const slideText = await page.locator('.slide-card').first().innerText();
     expect(slideText).toContain(maliciousBullet);
+  });
+
+  test('E: source filters, tier badges, Excluded list, and Include anyway', async ({ page }) => {
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+    await page.fill('#topic-input', 'Artificial Intelligence in Assisted Reproduction');
+    await page.fill('#short-title-input', 'AI in ART');
+    await page.fill('#target-papers-input', '5');
+    await page.fill('#start-year-input', '2019');
+    await page.click('#btn-to-keywords');
+    await expect(page.locator('#step-2-section')).toBeVisible({ timeout: 15000 });
+    await page.click('#btn-approve-keywords');
+    await expect(page.locator('#step-3-section')).toBeVisible({ timeout: 15000 });
+
+    const confPaper = {
+      ...fixturePapers[0],
+      id: 'smoke-conf-1',
+      title: 'O-101 Conference Abstract Embryo AI',
+      doi: '10.1093/humrep/deaf097.669',
+      pmid: ''
+    };
+    const thesisPaper = {
+      ...fixturePapers[1],
+      id: 'smoke-thesis-1',
+      title: 'Master Thesis on Embryo AI',
+      journal: 'Hispana',
+      doi: '',
+      pmid: ''
+    };
+    const goodPapers = fixturePapers.slice(2, 6).map((p, idx) => ({
+      ...p,
+      id: `smoke-good-${idx}`,
+      pmid: p.pmid || `3900001${idx}`
+    }));
+
+    await page.route('https://www.ebi.ac.uk/europepmc/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(buildEpmcStub(goodPapers)) })
+    );
+    await page.route('**/api/s2**', (route) =>
+      route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Rate limit' }) })
+    );
+    await page.route('**/api/openalex**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(buildProxyStub([confPaper, thesisPaper], 'openalex')) })
+    );
+    await page.route('**/api/crossref**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(buildProxyStub([], 'crossref')) })
+    );
+    await page.route('**/api/enrich', async (route) => {
+      const reqJson = JSON.parse(route.request().postData() || '{}');
+      const results = {};
+      for (const p of (reqJson.papers || [])) {
+        if (p.id === 'smoke-conf-1') {
+          results[p.id] = { assuranceTier: 'A', indexedIn: 'MED', publicationKind: 'conference-abstract', language: 'en', studyDesign: 'Conference abstract', journalDisplayName: 'Human Reproduction', reasons: ['Conference abstract'] };
+        } else if (p.id === 'smoke-thesis-1') {
+          results[p.id] = { assuranceTier: 'C', indexedIn: 'none', publicationKind: 'thesis', language: 'en', studyDesign: 'Design not stated', journalDisplayName: 'Hispana', reasons: ['Thesis'] };
+        } else {
+          results[p.id] = { assuranceTier: 'A', indexedIn: 'MED', publicationKind: 'journal-article', language: 'en', studyDesign: 'Cohort study', journalDisplayName: 'Human Reproduction', reasons: [] };
+        }
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ results }) });
+    });
+
+    await page.click('#btn-approve-strategy');
+    await expect(page.locator('#step-6-section')).toBeVisible({ timeout: 20000 });
+    await expect(page.locator('#papers-list .paper-card').first()).toBeVisible({ timeout: 15000 });
+
+    const activeText = await page.locator('#papers-list').innerText();
+    expect(activeText).toContain('PubMed-indexed');
+    expect(activeText).not.toContain('O-101 Conference Abstract Embryo AI');
+    expect(activeText).not.toContain('Master Thesis on Embryo AI');
+
+    await expect(page.locator('#excluded-papers-details')).toBeVisible();
+    await page.click('#excluded-papers-summary');
+    const excludedText = await page.locator('#excluded-papers-list').innerText();
+    expect(excludedText).toContain('O-101 Conference Abstract Embryo AI');
+    expect(excludedText).toContain('Master Thesis on Embryo AI');
+
+    const beforeCount = Number(await page.locator('#selected-papers-count').innerText());
+    await page.locator('#excluded-papers-list .excluded-paper-row', { hasText: 'O-101 Conference Abstract Embryo AI' }).locator('.btn-include-anyway').click();
+    const afterCount = Number(await page.locator('#selected-papers-count').innerText());
+    expect(afterCount).toBe(beforeCount + 1);
+    const updatedActiveText = await page.locator('#papers-list').innerText();
+    expect(updatedActiveText).toContain('O-101 Conference Abstract Embryo AI');
   });
 });
