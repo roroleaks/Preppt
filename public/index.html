@@ -90,9 +90,17 @@
       <!-- STEP 1: Mandatory Inputs & Validation                   -->
       <!-- ======================================================= -->
       <section class="card workflow-step-section" id="step-1-section">
-        <span class="pill">📋 Step 1 • Input and Validation</span>
-        <h2 class="sec-h" style="font-size:1.30rem; margin-top:4px;">Configure Scientific Presentation</h2>
-        <p class="hint">Fill in the 8 settings below; Preppt then proposes search concepts for you to check.</p>
+        <div class="section-header-split" style="align-items:flex-start; margin-bottom:10px;">
+          <div>
+            <span class="pill">📋 Step 1 • Input and Validation</span>
+            <h2 class="sec-h" style="font-size:1.30rem; margin-top:4px;">Configure Scientific Presentation</h2>
+            <p class="hint">Fill in the 8 settings below; Preppt then proposes search concepts for you to check.</p>
+          </div>
+          <a href="https://preppt-ai.vercel.app" target="_blank" rel="noopener noreferrer" class="app-qr-card" title="Scan to open https://preppt-ai.vercel.app">
+            <img src="app-qr.svg" alt="QR code for https://preppt-ai.vercel.app" class="app-qr-img" width="76" height="76" />
+            <span class="app-qr-label">Scan App URL</span>
+          </a>
+        </div>
 
         <form id="inputs-form" class="workflow-form" action="javascript:void(0)" novalidate>
           <!-- 1. Topic (free-text) -->
@@ -472,16 +480,34 @@
           <div class="toolbar-right">
             <button type="button" id="btn-select-all" class="secondary" style="min-height:36px; padding:6px 14px;">Select All</button>
             <button type="button" id="btn-deselect-all" class="secondary" style="min-height:36px; padding:6px 14px;">Deselect All</button>
-            <span class="badge" style="background:var(--accent-light); color:var(--accent); font-size:12px; padding:6px 12px;">
+            <span class="badge" style="background:var(--accent-light); color:var(--accent); padding:6px 12px;">
               Selected: <strong id="selected-papers-count">0</strong> / <span id="target-papers-badge">0</span>
             </span>
           </div>
         </div>
 
+        <!-- Collapsible Source Filters Panel (Prompt 12) -->
+        <details id="source-filters-panel" class="source-filters-panel">
+          <summary>Source filters</summary>
+          <div class="source-filters-grid">
+            <label class="source-filter-item"><input type="checkbox" id="filter-conference"> Include conference abstracts</label>
+            <label class="source-filter-item"><input type="checkbox" id="filter-preprints"> Include preprints</label>
+            <label class="source-filter-item"><input type="checkbox" id="filter-datasets-theses"> Include datasets &amp; theses</label>
+            <label class="source-filter-item"><input type="checkbox" id="filter-english-only" checked> English only</label>
+            <label class="source-filter-item"><input type="checkbox" id="filter-low-assurance"> Include papers not indexed in PubMed (tier B/unknown)</label>
+          </div>
+        </details>
+
         <!-- Papers List Container -->
         <div id="papers-list" class="papers-list">
           <!-- Dynamically populated by app.js -->
         </div>
+
+        <!-- Collapsed Excluded Papers List -->
+        <details id="excluded-papers-details" class="excluded-papers-details" style="display: none;">
+          <summary id="excluded-papers-summary">Excluded (0)</summary>
+          <div id="excluded-papers-list" class="excluded-papers-list"></div>
+        </details>
       </section>
 
       <!-- ======================================================= -->

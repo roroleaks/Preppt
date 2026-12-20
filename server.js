@@ -11,6 +11,7 @@ const buildStrategyHandler = require('./api/build-strategy.js');
 const synthesizeHandler = require('./api/synthesize.js');
 const validateHandler = require('./api/validate.js');
 const exportDocxHandler = require('./api/export-docx.js');
+const enrichHandler = require('./api/enrich.js');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -52,6 +53,9 @@ async function handler(req, res) {
   }
   if (reqPath === '/api/export-docx') {
     return exportDocxHandler(req, res);
+  }
+  if (reqPath === '/api/enrich') {
+    return enrichHandler(req, res);
   }
 
   // Static File Serving

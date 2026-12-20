@@ -1,7 +1,7 @@
 /**
  * Preppt Render Helpers (public/render-helpers.js)
- * Pure HTML escaping, URL sanitization, and card markup builders shared between
- * the browser bundle (public/app.js) and offline XSS tests.
+ * Pure HTML escaping, URL sanitization, source-filtering, tier-A-first selection,
+ * and card markup builders shared between public/app.js and offline tests.
  */
 (function (root) {
   function escapeHtml(v) {
@@ -24,6 +24,108 @@
     return escapeHtml(v).replace(/\n/g, '<br>');
   }
 
+  function getTierBadgeInfo(paper) {
+    if (paper.enrichFailed || paper.assuranceBadgeLabel === 'Not checked') {
+      return { label: 'Not checked', cls: 'badge-tier-unknown' };
+    }
+    const tier = paper.assuranceTier || 'unknown';
+    if (tier === 'A') return { label: 'PubMed-indexed', cls: 'badge-tier-a' };
+    if (tier === 'B') return { label: 'Not indexed in PubMed', cls: 'badge-tier-b' };
+    if (tier === 'C') return { label: 'Repository/thesis/dataset', cls: 'badge-tier-c' };
+    return { label: 'Not checked', cls: 'badge-tier-unknown' };
+  }
+
+  function getPaperFilterExclusionReason(paper, filters = {}) {
+    if (!paper || paper.userIncludedAnyway) return null;
+    const kind = paper.publicationKind || 'journal-article';
+    const lang = paper.language || 'en';
+    const tier = paper.assuranceTier || 'unknown';
+
+    if (!filters.includeConference && kind === 'conference-abstract') return 'Conference abstract';
+    if (!filters.includePreprints && kind === 'preprint') return 'Preprint';
+    if (!filters.includeDatasetsTheses && kind === 'dataset') return 'Dataset';
+    if (!filters.includeDatasetsTheses && kind === 'thesis') return 'Thesis';
+    if (filters.englishOnly !== false && lang && lang !== 'en') return `Not English (${lang})`;
+    if (!filters.includeLowAssurance && (tier === 'B' || tier === 'unknown' || tier === 'C')) {
+      return tier === 'C' ? 'Repository/thesis/dataset' : 'Not PubMed-indexed';
+    }
+    return null;
+  }
+
+  function getSelectionPriorityBucket(paper) {
+    const tier = paper.assuranceTier || 'unknown';
+    const design = String(paper.studyDesign || paper.studyType || '').toLowerCase();
+    const kind = String(paper.publicationKind || '').toLowerCase();
+
+    if (tier === 'A') {
+      if (kind === 'systematic-review' || design.includes('systematic review') || design.includes('meta-analysis')) return 1;
+      if (design.includes('randomised') || design.includes('randomized') || design.includes('rct')) return 2;
+      if (
+        design.includes('cohort') || design.includes('diagnostic') || design.includes('case-control') ||
+        design.includes('cross-sectional') || design.includes('technical') || design.includes('primary')
+      ) return 3;
+      if (kind === 'consensus/guideline' || design.includes('consensus') || design.includes('guideline')) return 4;
+      if (kind === 'narrative-review' || design.includes('narrative review')) return 5;
+      return 3; // other Tier A primary/journal articles
+    }
+    return 6; // Tier B / unknown / userIncludedAnyway
+  }
+
+  function selectDefaultPapers(papers = [], targetCount = 10, filters = {}) {
+    const eligible = [];
+    const excluded = [];
+    const reasonCounts = {};
+
+    for (const p of papers) {
+      const reason = getPaperFilterExclusionReason(p, filters);
+      if (reason) {
+        excluded.push({ paper: p, reason });
+        reasonCounts[reason] = (reasonCounts[reason] || 0) + 1;
+      } else {
+        eligible.push(p);
+      }
+    }
+
+    const byScoreDesc = (a, b) => (Number(b.relevancePercentage) || 0) - (Number(a.relevancePercentage) || 0);
+    const buckets = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
+    for (const p of eligible) {
+      const b = getSelectionPriorityBucket(p);
+      buckets[b].push(p);
+    }
+    Object.values(buckets).forEach(arr => arr.sort(byScoreDesc));
+
+    const selected = [];
+    const usedIds = new Set();
+    const pushUpTo = (arr, maxTotal) => {
+      for (const p of arr) {
+        if (selected.length >= maxTotal) break;
+        if (usedIds.has(p.id)) continue;
+        selected.push(p);
+        usedIds.add(p.id);
+      }
+    };
+
+    pushUpTo(buckets[1], targetCount);
+    pushUpTo(buckets[2], targetCount);
+    pushUpTo(buckets[3], targetCount);
+    pushUpTo(buckets[4], targetCount);
+
+    // Tier A narrative reviews: max 3 unless nothing else is available
+    const narrativeCap = Math.min(targetCount, selected.length + 3);
+    pushUpTo(buckets[5], narrativeCap);
+    // Tier B / unknown if enabled
+    if (filters.includeLowAssurance) {
+      pushUpTo(buckets[6], targetCount);
+    }
+    // Fill any remaining slots with leftover Tier A narrative reviews or userIncludedAnyway papers
+    if (selected.length < targetCount) {
+      pushUpTo(buckets[5], targetCount);
+      pushUpTo(buckets[6], targetCount);
+    }
+
+    return { selected, eligible, excluded, reasonCounts };
+  }
+
   function buildPaperCardHtml(paper, idx, isSelected) {
     let srcBadge = '';
     if (paper.sources && paper.sources.length > 1) {
@@ -39,6 +141,12 @@
     } else {
       srcBadge = '<span class="badge badge-pmc">Europe PMC</span>';
     }
+
+    const tierBadge = getTierBadgeInfo(paper);
+    const pubKind = paper.publicationKind || 'journal-article';
+    const studyDesign = paper.studyDesign || paper.studyType || 'Design not stated';
+    const lang = paper.language || 'en';
+    const journalDisplay = paper.journalDisplayName || paper.journal || 'Academic Journal';
 
     const ids = [];
     if (paper.pmid) ids.push(`PMID: ${escapeHtml(paper.pmid)}`);
@@ -65,26 +173,19 @@
       ? (abstractText.substring(0, 200) + (abstractText.length > 200 ? '...' : ''))
       : 'Short abstract summary not available in primary index record.';
 
-    const isConference = paper.isConferenceAbstract ||
-      /^(?:[A-Za-z0-9\/_-]*\/)?[OPL]\s*[-–/]?\s*\d+/i.test(paper.title || '') ||
-      /^[A-Z]\d*[-/][A-Z0-9-]+/i.test(paper.title || '') ||
-      /supplement|suppl/i.test(paper.volume || '') ||
-      /supplement|suppl/i.test(paper.issue || '') ||
-      /meeting|congress|conference|abstracts/i.test(paper.venue || paper.journal || '');
-
     const safeId = escapeHtml(paper.id);
-    const pubType = Array.isArray(paper.pubType) ? paper.pubType[0] : (paper.pubType || 'Article');
 
     return `
       <div class="paper-card-top-row">
         <div class="paper-badges-group">
           ${srcBadge}
-          <span class="badge badge-relevance ${Number(paper.relevancePercentage) >= 70 ? 'rel-high' : Number(paper.relevancePercentage) >= 50 ? 'rel-mid' : 'rel-low'}" title="${escapeHtml((paper.relevanceReasons || []).join(' • ') || 'Relevance score')}">Relevance ${escapeHtml(paper.relevancePercentage ?? 0)}/100</span>
+          <span class="badge ${tierBadge.cls}">${escapeHtml(tierBadge.label)}</span>
+          <span class="badge badge-relevance ${Number(paper.relevancePercentage) >= 70 ? 'rel-high' : Number(paper.relevancePercentage) >= 50 ? 'rel-mid' : 'rel-low'}" title="${escapeHtml((paper.relevanceReasons || []).join(' • ') || 'Relevance score')}">${escapeHtml(paper.relevancePercentage ?? 0)}% Relevance</span>
           ${Array.isArray(paper.missingConcepts) && paper.missingConcepts.length ? `<span class="badge badge-offtopic">Missing: ${escapeHtml(paper.missingConcepts.join(', '))}</span>` : ''}
           ${paper.populationMismatch ? '<span class="badge badge-offtopic">Different population</span>' : ''}
-          <span class="badge badge-design" title="Study design (from publication-type metadata and title)">${escapeHtml(paper.studyType || paper.study_type || 'Design not stated')}</span>
-          ${pubType && !/^(?:journal\s*article|article|journal-article|research support.*)$/i.test(String(pubType)) ? `<span class="badge" style="background:#e2e8f0; color:#334155;">${escapeHtml(pubType)}</span>` : ''}
-          ${isConference ? '<span class="badge badge-conference" style="background:#fed7aa; color:#9a3412; font-weight:700;">Conference abstract</span>' : ''}
+          <span class="badge badge-kind" style="background:#f1f5f9; color:#334155;">${escapeHtml(pubKind)}</span>
+          <span class="badge badge-design" title="Study design (from publication-type metadata and title)" style="background:#e2e8f0; color:#1e293b;">${escapeHtml(studyDesign)}</span>
+          ${lang !== 'en' ? `<span class="badge badge-lang">${escapeHtml(lang)}</span>` : ''}
           ${paper.userStatus === 'essential' ? '<span class="badge badge-essential">⭐ Essential</span>' : ''}
           ${paper.userStatus === 'background' ? '<span class="badge badge-background">📘 Background</span>' : ''}
           ${paper.userNote ? '<span class="badge badge-note" style="background:#e0f2fe; color:#0369a1; font-weight:600;">📝 Note</span>' : ''}
@@ -95,7 +196,7 @@
       </div>
 
       <h3 class="paper-title">${escapeHtml(paper.title)}</h3>
-      <div class="paper-authors-journal">${escapeHtml(Array.isArray(paper.authors) ? paper.authors.join(', ') : paper.authors)} — <em>${escapeHtml(paper.journal)}</em> (${escapeHtml(paper.pubDate || paper.year || '')})</div>
+      <div class="paper-authors-journal">${escapeHtml(Array.isArray(paper.authors) ? paper.authors.join(', ') : paper.authors)} — <em>${escapeHtml(journalDisplay)}</em> (${escapeHtml(paper.pubDate || paper.year || '')})</div>
       <div class="paper-identifiers">${ids.join(' | ') || 'Identifier: Academic Graph Record'}</div>
       <div class="paper-snippet">${escapeHtml(abstractSnippet)}</div>
 
@@ -125,6 +226,14 @@
           ${fullTextLink ? `<a href="${escapeHtml(fullTextLink)}" target="_blank" rel="noopener noreferrer" class="paper-link paper-link-fulltext" title="Open full-text PDF">📄 Open full text ↗</a>` : ''}
         </div>
       </div>
+    `;
+  }
+
+  function buildExcludedPaperRowHtml(paper, reason) {
+    return `
+      <span class="excluded-paper-title">${escapeHtml(paper.title || 'Untitled Study')}</span>
+      <span class="badge badge-tier-c">${escapeHtml(reason)}</span>
+      <button type="button" class="btn-chip btn-include-anyway" data-id="${escapeHtml(paper.id)}">Include anyway</button>
     `;
   }
 
@@ -192,7 +301,17 @@
     `;
   }
 
-  const api = { escapeHtml, safeUrl, formatMultilineHtml, buildPaperCardHtml, buildSlideCardHtml };
+  const api = {
+    escapeHtml,
+    safeUrl,
+    formatMultilineHtml,
+    getTierBadgeInfo,
+    getPaperFilterExclusionReason,
+    selectDefaultPapers,
+    buildPaperCardHtml,
+    buildExcludedPaperRowHtml,
+    buildSlideCardHtml
+  };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   } else {
